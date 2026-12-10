@@ -35,6 +35,35 @@
 #define NEIGHBOR_SCAN_RETRY_INTERVAL 100 //100ms
 #define NEIGHBOR_SCAN_MAX_RETRY 10
 
+/* Only the Broadcom rdk-wifi-hal has this; there wifi_getNeighboringWiFiStatus() is ccsp-hal's (OpenSync's last scan) */
+extern INT wifi_getNeighboringWiFiStatus_nl(INT radio_index, wifi_neighbor_ap2_t **neighbor_ap_array,
+    UINT *output_array_size) __attribute__((weak));
+
+static bool is_onchan_mode(wifi_neighborScanMode_t mode)
+{
+    return mode == WIFI_RADIO_SCAN_MODE_ONCHAN || mode == WIFI_RADIO_SCAN_MODE_NONE;
+}
+
+static INT get_neighbor_status(wifi_mon_stats_args_t *args, wifi_neighbor_ap2_t **stats,
+    unsigned int *count)
+{
+    if (wifi_getNeighboringWiFiStatus_nl != NULL && args->scan_mode != WIFI_RADIO_SCAN_MODE_NONE) {
+        return wifi_getNeighboringWiFiStatus_nl(args->radio_index, stats, count);
+    }
+    return wifi_getNeighboringWiFiStatus(args->radio_index, stats, count);
+}
+
+static bool is_dfs_home_channel(wifi_radio_operationParam_t *radioOperation)
+{
+    if (radioOperation->band != WIFI_FREQUENCY_5L_BAND &&
+        radioOperation->band != WIFI_FREQUENCY_5H_BAND &&
+        radioOperation->band != WIFI_FREQUENCY_5_BAND) {
+        return false;
+    }
+    return is_5g_20M_channel_in_dfs(radioOperation->channel) ||
+        radioOperation->channelWidth == WIFI_CHANNELBANDWIDTH_160MHZ;
+}
+
 int validate_radio_channel_args(wifi_mon_stats_args_t *args)
 {
     if (args == NULL) {
@@ -151,7 +180,7 @@ int process_neighbor_stats(wifi_mon_stats_args_t *args, neighscan_diag_cfg_t *ne
         if (args->scan_mode == WIFI_RADIO_SCAN_MODE_FULL) {
             results = neighscan_stats_data->pResult[args->radio_index];
             ap_count = neighscan_stats_data->resultCountPerRadio[args->radio_index];
-        } else if (args->scan_mode == WIFI_RADIO_SCAN_MODE_ONCHAN) {
+        } else if (is_onchan_mode(args->scan_mode)) {
             results = neighscan_stats_data->pResult_onchannel[args->radio_index];
             ap_count = neighscan_stats_data->resultCountPerRadio_onchannel[args->radio_index];
         }
@@ -211,7 +240,7 @@ static int process_channel_stats(wifi_mon_stats_args_t *args, radio_chan_stats_d
         }
     }
 
-    if (args->scan_mode == WIFI_RADIO_SCAN_MODE_ONCHAN) {
+    if (is_onchan_mode(args->scan_mode)) {
         stat_array_size= 1;
 
         chan_data = (radio_chan_data_t *) calloc(stat_array_size, sizeof(radio_chan_data_t));
@@ -615,8 +644,12 @@ int check_scan_complete_read_results(void *arg)
     int id = 0;
     wifi_mon_collector_element_t *c_elem = (wifi_mon_collector_element_t *)arg;
     args = c_elem->args;
-    ret = wifi_getNeighboringWiFiStatus(args->radio_index, &neigh_stats, &ap_count);
+    ret = get_neighbor_status(args, &neigh_stats, &ap_count);
     if (ret != RETURN_OK) {
+        if (args->scan_mode == WIFI_RADIO_SCAN_MODE_NONE) {
+            /* No usable OpenSync results; the channel stats do not depend on them */
+            return execute_radio_channel_stats_api(arg, mon_data);
+        }
         if (errno == EAGAIN || ret == WIFI_HAL_NOT_READY) {
             int max_retries = 0;
             if (args->scan_mode == WIFI_RADIO_SCAN_MODE_FULL || args->scan_mode == WIFI_RADIO_SCAN_MODE_SELECT_CHANNELS) {
@@ -670,6 +703,19 @@ int check_scan_complete_read_results(void *arg)
         return RETURN_ERR;
     }
 
+    if (args->scan_mode == WIFI_RADIO_SCAN_MODE_NONE) {
+        wifi_radio_operationParam_t *radioOperation = getRadioOperationParam(args->radio_index);
+        unsigned int n, kept = 0;
+
+        /* OpenSync's results cover every channel it scanned; keep the operating channel only */
+        for (n = 0; radioOperation != NULL && n < ap_count; n++) {
+            if (neigh_stats[n].ap_Channel == radioOperation->channel) {
+                neigh_stats[kept++] = neigh_stats[n];
+            }
+        }
+        ap_count = kept;
+    }
+
     wifi_util_dbg_print(WIFI_MON, "%s : %d  Scan complete scan mode %d radio index %d\n", __func__,
         __LINE__, args->scan_mode, args->radio_index);
     mon_data->scan_status[args->radio_index] = 0;
@@ -715,7 +761,7 @@ int check_scan_complete_read_results(void *arg)
             free(temp_neigh_stats);
             temp_neigh_stats = NULL;
         }
-    } else if (args->scan_mode == WIFI_RADIO_SCAN_MODE_ONCHAN) {
+    } else if (is_onchan_mode(args->scan_mode)) {
         temp_neigh_stats = neighscan_stats_data->pResult_onchannel[args->radio_index];
         neighscan_stats_data->pResult_onchannel[args->radio_index] = neigh_stats;
         neighscan_stats_data->resultCountPerRadio_onchannel[args->radio_index] = ap_count;
@@ -882,8 +928,13 @@ int execute_radio_channel_api(wifi_mon_collector_element_t *c_elem, wifi_monitor
     }
 
 
-    // Update Channel Stats cache
     if (args->scan_mode == WIFI_RADIO_SCAN_MODE_NONE) {
+        /* No scan: on a DFS home channel it is rejected, so take OpenSync's last results (this
+         * also refreshes the channel stats) */
+        if (wifi_getNeighboringWiFiStatus_nl != NULL && is_dfs_home_channel(radioOperation)) {
+            return check_scan_complete_read_results(c_elem);
+        }
+        // Update Channel Stats cache
         ret = execute_radio_channel_stats_api(c_elem, mon_data);
         if (ret != RETURN_OK) {
             wifi_util_error_print(WIFI_MON,
