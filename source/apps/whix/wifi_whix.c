@@ -1868,10 +1868,16 @@ int handle_whix_provider_response(wifi_app_t *app, wifi_event_t *event)
 
     switch (provider_response->args.app_info) {
     case whix_app_event_type_chan_stats:
+        wifi_util_info_print(WIFI_APPS,
+            "DFS_NONE_FIX %s:%d chan_stats response radio %u scan_mode %d entries %u\n", __func__,
+            __LINE__, radio, provider_response->args.scan_mode, provider_response->stat_array_size);
         wifi_util_dbg_print(WIFI_APPS, "collect channel stats %s\n", __func__);
         ret = radio_channel_stats_response(provider_response);
         break;
     case whix_app_event_type_chan_util:
+        wifi_util_info_print(WIFI_APPS,
+            "DFS_NONE_FIX %s:%d chan_util response radio %u scan_mode %d entries %u\n", __func__,
+            __LINE__, radio, provider_response->args.scan_mode, provider_response->stat_array_size);
         wifi_util_dbg_print(WIFI_APPS, "collect channel utils %s\n", __func__);
         ret = radio_channel_util_response(app, provider_response);
         break;
@@ -1960,6 +1966,8 @@ static void config_radio_channel_util(wifi_monitor_data_t *data)
     data->u.mon_stats_config.data_type = mon_stats_type_radio_channel_stats;
     /* Survey read only: an on-channel scan is rejected on a DFS home channel */
     data->u.mon_stats_config.args.scan_mode = WIFI_RADIO_SCAN_MODE_NONE;
+    wifi_util_info_print(WIFI_APPS, "DFS_NONE_FIX %s:%d requesting chan_util with scan_mode %d\n",
+        __func__, __LINE__, data->u.mon_stats_config.args.scan_mode);
     data->u.mon_stats_config.delay_provider_sec = WIFI_CHANUTIL_PROVIDER_DELAY_SEC;
     /* Request to get channel utilization */
     data->u.mon_stats_config.args.app_info = whix_app_event_type_chan_util;
@@ -1983,6 +1991,8 @@ static void config_radio_channel_stats(wifi_monitor_data_t *data)
     data->u.mon_stats_config.data_type = mon_stats_type_radio_channel_stats;
     /* Survey read only: an on-channel scan is rejected on a DFS home channel */
     data->u.mon_stats_config.args.scan_mode = WIFI_RADIO_SCAN_MODE_NONE;
+    wifi_util_info_print(WIFI_APPS, "DFS_NONE_FIX %s:%d requesting chan_stats with scan_mode %d\n",
+        __func__, __LINE__, data->u.mon_stats_config.args.scan_mode);
     data->u.mon_stats_config.delay_provider_sec = WIFI_CHANUTIL_PROVIDER_DELAY_SEC;
     data->u.mon_stats_config.args.app_info = whix_app_event_type_chan_stats;
 

@@ -556,6 +556,13 @@ int execute_radio_channel_stats_api(wifi_mon_collector_element_t *c_elem, wifi_m
         collect_stats->stat_pointer = chan_data;
         collect_stats->stat_array_size = chan_count;
         pthread_mutex_unlock(&mon_data->data_lock);
+        wifi_util_info_print(WIFI_MON,
+            "DFS_NONE_FIX %s:%d radio %d scan_mode %d app_info %d sending %u channel entries "
+            "(first: ch %d util %d noise %d)\n",
+            __func__, __LINE__, args->radio_index, args->scan_mode, args->app_info, chan_count,
+            ((radio_chan_data_t *)chan_data)->ch_number,
+            ((radio_chan_data_t *)chan_data)->ch_utilization,
+            ((radio_chan_data_t *)chan_data)->ch_noise);
         wifi_util_dbg_print(WIFI_MON, "Sending radio stats event to core %d\n", chan_count);
         push_monitor_response_event_to_ctrl_queue(collect_stats, sizeof(wifi_provider_response_t), wifi_event_type_monitor, wifi_event_type_collect_stats, NULL);
         free(collect_stats);
@@ -645,8 +652,16 @@ int check_scan_complete_read_results(void *arg)
     wifi_mon_collector_element_t *c_elem = (wifi_mon_collector_element_t *)arg;
     args = c_elem->args;
     ret = get_neighbor_status(args, &neigh_stats, &ap_count);
+    if (args->scan_mode == WIFI_RADIO_SCAN_MODE_NONE) {
+        wifi_util_info_print(WIFI_MON,
+            "DFS_NONE_FIX %s:%d radio %d ccsp-hal neighbor read ret %d total_aps %u\n", __func__,
+            __LINE__, args->radio_index, ret, ap_count);
+    }
     if (ret != RETURN_OK) {
         if (args->scan_mode == WIFI_RADIO_SCAN_MODE_NONE) {
+            wifi_util_info_print(WIFI_MON,
+                "DFS_NONE_FIX %s:%d radio %d neighbor read failed, refreshing survey only\n",
+                __func__, __LINE__, args->radio_index);
             /* No usable OpenSync results; the channel stats do not depend on them */
             return execute_radio_channel_stats_api(arg, mon_data);
         }
@@ -713,6 +728,10 @@ int check_scan_complete_read_results(void *arg)
                 neigh_stats[kept++] = neigh_stats[n];
             }
         }
+        wifi_util_info_print(WIFI_MON,
+            "DFS_NONE_FIX %s:%d radio %d operating channel %u kept %u of %u neighbors\n", __func__,
+            __LINE__, args->radio_index, (radioOperation != NULL) ? radioOperation->channel : 0,
+            kept, ap_count);
         ap_count = kept;
     }
 
@@ -825,6 +844,11 @@ int check_scan_complete_read_results(void *arg)
         collect_stats->stat_pointer = neighbor_data;
         collect_stats->stat_array_size = ap_count;
         pthread_mutex_unlock(&mon_data->data_lock);
+        if (args->scan_mode == WIFI_RADIO_SCAN_MODE_NONE) {
+            wifi_util_info_print(WIFI_MON,
+                "DFS_NONE_FIX %s:%d radio %d sending %u on-channel neighbors\n", __func__,
+                __LINE__, args->radio_index, ap_count);
+        }
         wifi_util_dbg_print(WIFI_MON, "Sending neighbor stats event to core %d\n", ap_count);
         push_monitor_response_event_to_ctrl_queue(collect_stats, sizeof(wifi_provider_response_t), wifi_event_type_monitor, wifi_event_type_collect_stats, NULL);
         free(neighbor_data);
@@ -929,11 +953,23 @@ int execute_radio_channel_api(wifi_mon_collector_element_t *c_elem, wifi_monitor
 
 
     if (args->scan_mode == WIFI_RADIO_SCAN_MODE_NONE) {
+        wifi_util_info_print(WIFI_MON,
+            "DFS_NONE_FIX %s:%d radio %d scan_mode NONE band %d channel %u width %d "
+            "nl_getter_present %d dfs_home %d app_info %d\n",
+            __func__, __LINE__, args->radio_index, radioOperation->band, radioOperation->channel,
+            radioOperation->channelWidth, (wifi_getNeighboringWiFiStatus_nl != NULL),
+            is_dfs_home_channel(radioOperation), args->app_info);
         /* No scan: on a DFS home channel it is rejected, so take OpenSync's last results (this
          * also refreshes the channel stats) */
         if (wifi_getNeighboringWiFiStatus_nl != NULL && is_dfs_home_channel(radioOperation)) {
+            wifi_util_info_print(WIFI_MON,
+                "DFS_NONE_FIX %s:%d radio %d path: read OpenSync results from ccsp-hal, no scan\n",
+                __func__, __LINE__, args->radio_index);
             return check_scan_complete_read_results(c_elem);
         }
+        wifi_util_info_print(WIFI_MON,
+            "DFS_NONE_FIX %s:%d radio %d path: survey read only, no scan\n", __func__, __LINE__,
+            args->radio_index);
         // Update Channel Stats cache
         ret = execute_radio_channel_stats_api(c_elem, mon_data);
         if (ret != RETURN_OK) {
